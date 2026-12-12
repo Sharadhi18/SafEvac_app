@@ -22,12 +22,21 @@ import {
 } from "../api/assam";
 import {
   Glass3dIcon,
+  GlassBellIcon,
   GlassDemoIcon,
   GlassGpsIcon,
+  GlassShieldIcon,
+  GlassSpeakerIcon,
   GlassTopViewIcon,
   GlassWeatherIcon,
   PIXEL_MEDIC_COMPANION_SVG,
 } from "./LiquidGlassIcons";
+import {
+  buildTurnByTurnSteps,
+  interpolateAlongRoute,
+  speakInstruction,
+  stopSpeech,
+} from "../utils/evacNavigation";
 
 export type MapViewMode = "top" | "tilt3d" | "corridor" | "world";
 export type FocusSource = "zone" | "station" | "gps";
@@ -369,9 +378,17 @@ export function AssamMap({
   const [routeOriginLabel, setRouteOriginLabel] = useState("Red zone");
   const [selectedAltIndex, setSelectedAltIndex] = useState(0);
   const [routeBusy, setRouteBusy] = useState(false);
+  const [simRunning, setSimRunning] = useState(false);
+  const [simProgress, setSimProgress] = useState(0);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [showMapInstructions, setShowMapInstructions] = useState(true);
+  const [appSheetExpanded, setAppSheetExpanded] = useState(false);
   const [view, setView] = useState<MapViewMode>(externalView ?? "top");
   const lastAlertRouteKeyRef = useRef("");
   const lastGuidedNonceRef = useRef(0);
+  const routeReqIdRef = useRef(0);
+  const routeAbortRef = useRef<AbortController | null>(null);
+  const lastSpokenStepRef = useRef(-1);
   const [boundaryMessage, setBoundaryMessage] = useState(
     "Checking local Assam administrative context…"
   );
@@ -614,20 +631,96 @@ export function AssamMap({
     [deviceLocation]
   );
 
+  const activeCoords = useMemo(
+    () => activeAlt?.geojson.geometry.coordinates ?? [],
+    [activeAlt]
+  );
+
+  const navPlan = useMemo(
+    () =>
+      activeAlt
+        ? buildTurnByTurnSteps(activeCoords, activeAlt.shelter.name)
+        : { steps: [], totalM: 0 },
+    [activeAlt, activeCoords]
+  );
+
+  const simState = useMemo(() => {
+    if (!activeAlt || activeCoords.length < 2) return null;
+    const interp = interpolateAlongRoute(activeCoords, simProgress);
+    const totalM = interp.totalM || activeAlt.distance_m || 1;
+    const remainingM = Math.max(0, Math.round(totalM - interp.travelledM));
+    const remainingMin = Number(
+      Math.max(0, activeAlt.estimated_time_min * (1 - simProgress)).toFixed(1)
+    );
+    const arrived = simProgress >= 0.999;
+    let currentStep = navPlan.steps[0] ?? null;
+    if (arrived && navPlan.steps.length > 0) {
+      currentStep = navPlan.steps[navPlan.steps.length - 1];
+    } else {
+      for (const st of navPlan.steps) {
+        if (interp.travelledM >= st.startM && interp.travelledM <= st.endM + 1) {
+          currentStep = st;
+          break;
+        }
+      }
+    }
+    return {
+      coord: interp.coord,
+      travelledM: interp.travelledM,
+      remainingM,
+      remainingMin,
+      arrived,
+      currentStep,
+    };
+  }, [activeAlt, activeCoords, simProgress, navPlan.steps]);
+
+  const evacLocatorGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!simState || (!simRunning && simProgress <= 0)) {
+      return { type: "FeatureCollection", features: [] };
+    }
+    return {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: simState.coord },
+          properties: {
+            label: simState.arrived ? "Arrived" : "Evacuating",
+            arrived: simState.arrived ? 1 : 0,
+          },
+        },
+      ],
+    };
+  }, [simState, simRunning, simProgress]);
+
   const requestRoute = (lat: number, lon: number, originLabel = "Red zone") => {
+    routeAbortRef.current?.abort();
+    const controller = new AbortController();
+    routeAbortRef.current = controller;
+    const reqId = ++routeReqIdRef.current;
+    setSimRunning(false);
+    setSimProgress(0);
+    lastSpokenStepRef.current = -1;
+    stopSpeech();
     setRouteBusy(true);
     setSelectedAltIndex(0);
     setRouteOriginLabel(originLabel);
-    getAssamEvacRoute(lat, lon)
-      .then((res) => setRouteResult(res))
-      .catch((err: Error) =>
+    getAssamEvacRoute(lat, lon, controller.signal)
+      .then((res) => {
+        if (reqId !== routeReqIdRef.current) return;
+        setRouteResult(res);
+      })
+      .catch((err: Error) => {
+        if (reqId !== routeReqIdRef.current || err.name === "AbortError") return;
         setRouteResult({
           available: false,
           label: "demo, not official evacuation guidance",
           message: err.message,
-        })
-      )
-      .finally(() => setRouteBusy(false));
+        });
+      })
+      .finally(() => {
+        if (reqId === routeReqIdRef.current) setRouteBusy(false);
+      });
   };
 
   useEffect(() => {
@@ -916,6 +1009,32 @@ export function AssamMap({
         },
       });
 
+      map.addSource("evac-locator", {
+        type: "geojson",
+        data: evacLocatorGeoJson,
+      });
+      map.addLayer({
+        id: "evac-locator-halo",
+        type: "circle",
+        source: "evac-locator",
+        paint: {
+          "circle-radius": 18,
+          "circle-color": ["case", ["==", ["get", "arrived"], 1], "#28cd41", "#38bdf8"],
+          "circle-opacity": 0.34,
+        },
+      });
+      map.addLayer({
+        id: "evac-locator-dot",
+        type: "circle",
+        source: "evac-locator",
+        paint: {
+          "circle-radius": 8.5,
+          "circle-color": ["case", ["==", ["get", "arrived"], 1], "#28cd41", "#007aff"],
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 3,
+        },
+      });
+
       map.on("click", (event: MapLayerMouseEvent) => {
         const zoneHits = map.queryRenderedFeatures(event.point, {
           layers: ["india-zones-circle"],
@@ -1065,7 +1184,53 @@ export function AssamMap({
     src?.setData(userLocationGeoJson);
   }, [userLocationGeoJson, mapReady]);
 
-  // In App Mode, render our adorable pastel-pink pixel medic companion right at "You are here"
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("evac-locator") as GeoJSONSource | undefined;
+    src?.setData(evacLocatorGeoJson);
+  }, [evacLocatorGeoJson, mapReady]);
+
+  // Smooth movement simulation along the active green evacuation route (kept stable until arrived or reset)
+  useEffect(() => {
+    if (!simRunning || !activeAlt) return;
+    const durationMs = Math.max(9000, Math.min(20000, activeAlt.distance_m * 14));
+    let lastTs = performance.now();
+    let rafId = 0;
+    const tick = (now: number) => {
+      const dt = Math.min(120, now - lastTs);
+      lastTs = now;
+      setSimProgress((prev) => {
+        const next = prev + dt / durationMs;
+        if (next >= 1) {
+          setSimRunning(false);
+          return 1;
+        }
+        return next;
+      });
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [simRunning, activeAlt]);
+
+  // Voice turn-by-turn announcements when Voice ON is enabled
+  useEffect(() => {
+    if (!voiceEnabled || !simState?.currentStep) return;
+    const idx = simState.currentStep.index;
+    if (idx === lastSpokenStepRef.current) return;
+    lastSpokenStepRef.current = idx;
+    speakInstruction(simState.currentStep.instruction);
+  }, [voiceEnabled, simState]);
+
+  useEffect(() => {
+    return () => {
+      routeAbortRef.current?.abort();
+      stopSpeech();
+    };
+  }, []);
+
+  // In App Mode, render our adorable pastel-pink pixel medic companion right at "You are here" (or moving along the route)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current || !isAppMode) {
@@ -1073,9 +1238,12 @@ export function AssamMap({
       companionMarkerRef.current = null;
       return;
     }
-    const coords: [number, number] = deviceLocation
-      ? [deviceLocation.lon, deviceLocation.lat]
-      : focusCenter;
+    const coords: [number, number] =
+      simState && (simRunning || simProgress > 0)
+        ? simState.coord
+        : focusSource === "gps" && deviceLocation
+        ? [deviceLocation.lon, deviceLocation.lat]
+        : focusCenter;
     if (!companionMarkerRef.current) {
       const el = document.createElement("div");
       el.className = "pixel-medic-pin";
@@ -1086,7 +1254,7 @@ export function AssamMap({
     } else {
       companionMarkerRef.current.setLngLat(coords);
     }
-  }, [isAppMode, deviceLocation, focusCenter, mapReady]);
+  }, [isAppMode, focusSource, deviceLocation, focusCenter, mapReady, simState, simRunning, simProgress]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1152,7 +1320,14 @@ export function AssamMap({
       lastAlertRouteKeyRef.current = "";
       return;
     }
-    const key = `${focusCenter[0].toFixed(4)},${focusCenter[1].toFixed(4)}:${demoMode ? "demo" : "live"}:${focusSource}`;
+    // Keep locator & active evacuation route stable while evacuation movement is in progress
+    if (simRunning || (simProgress > 0 && simProgress < 1)) {
+      return;
+    }
+    const key =
+      focusSource === "gps"
+        ? `gps:${focusCenter[0].toFixed(3)},${focusCenter[1].toFixed(3)}:${demoMode ? "demo" : "live"}`
+        : `${focusSource}:${focusCenter[0].toFixed(4)},${focusCenter[1].toFixed(4)}:${demoMode ? "demo" : "live"}`;
     if (lastAlertRouteKeyRef.current === key) return;
     lastAlertRouteKeyRef.current = key;
     requestRoute(
@@ -1244,6 +1419,12 @@ export function AssamMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
+    routeAbortRef.current?.abort();
+    routeReqIdRef.current += 1;
+    setSimRunning(false);
+    setSimProgress(0);
+    lastSpokenStepRef.current = -1;
+    stopSpeech();
     setRouteResult(null);
     const nextMode = view === "tilt3d" ? "tilt3d" : "top";
     if (view !== "top" && view !== "tilt3d") {
@@ -1266,77 +1447,309 @@ export function AssamMap({
       aria-label="Interactive satellite and 3D building map"
     >
       <div className="cesium-map" ref={container} />
-      <div
-        className={`map-view-controls ${isAppMode ? "liquid-glass-dock" : ""}`}
-        aria-label="Map controls"
-      >
-        {!isAppMode && zones.length > 0 && onSelectZone ? (
-          <select
-            className="zone-select-pill"
-            aria-label="India flood danger zone"
-            value={selectedZoneId}
-            onChange={(e) => onSelectZone(e.target.value)}
+
+      {isAppMode ? (
+        <>
+          {/* Minimalist Going / QClay-inspired App Header: clean brand left + 2 Liquid Glass icon circles right */}
+          <header className="app-minimal-header">
+            <button
+              className="app-brand-chip"
+              onClick={onOpenWeatherAlert}
+              title="safEvac Live Flood & Weather Advisory"
+            >
+              <GlassShieldIcon size={22} />
+              <strong>safEvac</strong>
+            </button>
+            <div className="app-header-actions">
+              {onOpenWeatherAlert ? (
+                <button
+                  className="app-circle-btn"
+                  onClick={onOpenWeatherAlert}
+                  title="Flood alerts, live weather & evacuation guidelines"
+                  aria-label="Flood alerts and weather"
+                >
+                  <GlassBellIcon size={19} />
+                  {(alertActive || demoMode || weather?.alert_recommended) && (
+                    <span className="app-bell-dot" aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+              {onLocateMe ? (
+                <button
+                  className={`app-circle-btn ${focusSource === "gps" && deviceLocation ? "is-gps-locked" : ""}`}
+                  onClick={onLocateMe}
+                  disabled={locating}
+                  title="Center on my live GPS location"
+                  aria-label="Detect my live GPS location"
+                >
+                  <GlassGpsIcon size={19} />
+                </button>
+              ) : null}
+            </div>
+          </header>
+
+          {/* Clean Horizon floating turn pill during active movement */}
+          {showMapInstructions && simState?.currentStep && (simRunning || simProgress > 0) ? (
+            <div className={`app-horizon-turn ${simState.arrived ? "is-arrived" : ""}`} role="status">
+              <span className="turn-icon">{simState.currentStep.icon}</span>
+              <div>
+                <strong>{simState.currentStep.instruction}</strong>
+                <small>
+                  {simState.arrived
+                    ? "Arrived safely outside mapped flood"
+                    : `${simState.remainingM} m left · ~${simState.remainingMin} min`}
+                </small>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Floating dark-emerald Demo / Alert pill anchored cleanly above the bottom sheet */}
+          {onToggleDemoMode ? (
+            <button
+              className={`app-floating-alert-pill ${demoMode ? "is-demo-on" : ""}`}
+              onClick={onToggleDemoMode}
+              title="Toggle Demo Mode (local Flood RP100/1000 red/green zones & storm drill)"
+            >
+              <GlassDemoIcon size={15} active={demoMode} />
+              <span>{demoMode ? "Demo ON · RP1000" : "Demo OFF · Live"}</span>
+            </button>
+          ) : null}
+
+          {/* Going / QClay-inspired Peek ↔ Expand Liquid Glass Bottom Sheet */}
+          <section
+            className={`app-bottom-sheet ${appSheetExpanded ? "is-expanded" : ""}`}
+            aria-label="Evacuation route and controls"
           >
-            {zones.map((z) => (
-              <option key={z.id} value={z.id}>
-                {z.state} · {z.name}
-              </option>
-            ))}
-          </select>
-        ) : null}
-        {onLocateMe ? (
-          <button
-            className={`${isAppMode ? "glass-icon-btn" : ""} ${
-              focusSource === "gps" && deviceLocation ? "locate-btn-active" : "roads-toggle"
-            }`}
-            onClick={onLocateMe}
-            disabled={locating}
-            title="Detect this device's live location and route to the nearest optimised shelter"
-          >
-            {isAppMode ? <GlassGpsIcon size={17} /> : null}
-            <span>{locating ? "Locating…" : isAppMode ? "GPS" : "◎ My GPS"}</span>
-          </button>
-        ) : null}
-        {onOpenWeatherAlert ? (
-          <button
-            className={`${isAppMode ? "glass-icon-btn" : ""} ${
-              weather?.alert_recommended || demoMode
-                ? "weather-pill-alert"
-                : "weather-pill-btn"
-            }`}
-            onClick={onOpenWeatherAlert}
-            title="Live weather broadcast, historical model baseline & evacuation guidelines"
-          >
-            {isAppMode ? (
-              <GlassWeatherIcon size={17} urgent={Boolean(weather?.alert_recommended || demoMode)} />
+            <button
+              className="app-sheet-handle-btn"
+              onClick={() => setAppSheetExpanded((e) => !e)}
+              aria-label={appSheetExpanded ? "Collapse route details" : "Expand route details"}
+            >
+              <span className="app-sheet-handle" />
+            </button>
+
+            <div className="app-sheet-primary-row">
+              <button
+                className="app-route-pill"
+                onClick={() => setAppSheetExpanded((e) => !e)}
+              >
+                <span className={`app-route-dot ${alertActive ? "is-alert" : ""}`} />
+                <span className="app-route-pill-text">
+                  <strong>
+                    {routeBusy
+                      ? "Finding safest shelter route…"
+                      : activeAlt
+                      ? `${activeAlt.shelter.name}`
+                      : "Tap map or GPS to route"}
+                  </strong>
+                  <small>
+                    {activeAlt
+                      ? `~${simState && (simRunning || simProgress > 0) ? simState.remainingMin : activeAlt.estimated_time_min} min · ${
+                          simState && (simRunning || simProgress > 0)
+                            ? `${simState.remainingM} m left`
+                            : `${activeAlt.distance_m} m`
+                        }${
+                          weather?.vehicle_advisory
+                            ? ` · ${weather.vehicle_advisory.tier === "extreme" ? "4x4 / Boat" : weather.vehicle_advisory.tier === "high" ? "SUV / Bus" : weather.vehicle_advisory.tier === "moderate" ? "Car / SUV" : "Walk / Car"}`
+                            : ""
+                        }`
+                      : "Deflects mapped RP100 flood areas"}
+                  </small>
+                </span>
+                <span className="app-route-chevron">{appSheetExpanded ? "⌄" : "⌃"}</span>
+              </button>
+
+              <button
+                className={`app-circle-btn app-voice-circle ${voiceEnabled ? "is-voice-on" : ""}`}
+                onClick={() => {
+                  setVoiceEnabled((v) => {
+                    const next = !v;
+                    if (next && simState?.currentStep) {
+                      lastSpokenStepRef.current = simState.currentStep.index;
+                      speakInstruction(simState.currentStep.instruction);
+                    } else if (!next) {
+                      stopSpeech();
+                    }
+                    return next;
+                  });
+                }}
+                title="Toggle spoken turn-by-turn navigation voice"
+                aria-label={voiceEnabled ? "Mute voice navigation" : "Enable voice navigation"}
+              >
+                <GlassSpeakerIcon size={19} muted={!voiceEnabled} />
+              </button>
+            </div>
+
+            <div className="app-sheet-chips">
+              <button
+                className={`app-chip ${simRunning ? "is-active" : ""}`}
+                disabled={!activeAlt}
+                onClick={() => {
+                  if (simProgress >= 0.999) {
+                    setSimProgress(0);
+                    lastSpokenStepRef.current = -1;
+                    setSimRunning(true);
+                  } else {
+                    setSimRunning((r) => !r);
+                  }
+                }}
+              >
+                <span className="app-chip-dot green" />
+                <span>{simRunning ? "Pause" : simProgress >= 0.999 ? "Replay" : "Move"}</span>
+              </button>
+
+              <button
+                className={`app-chip ${view === "tilt3d" ? "is-active" : ""}`}
+                onClick={() => applyView(view === "tilt3d" ? "top" : "tilt3d")}
+              >
+                {view === "tilt3d" ? <GlassTopViewIcon size={15} /> : <Glass3dIcon size={15} />}
+                <span>{view === "tilt3d" ? "Top view" : "3D view"}</span>
+              </button>
+
+              {onOpenWeatherAlert ? (
+                <button
+                  className={`app-chip ${weather?.alert_recommended || demoMode ? "is-urgent" : ""}`}
+                  onClick={onOpenWeatherAlert}
+                >
+                  <GlassWeatherIcon size={15} urgent={Boolean(weather?.alert_recommended || demoMode)} />
+                  <span>
+                    {weather?.available && weather.current
+                      ? `${weather.current.temperature_c}°C · ${weather.forecast?.next_24h_rain_mm ?? 0}mm`
+                      : "Weather"}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+
+            {appSheetExpanded && (
+              <div className="app-sheet-expanded-body">
+                <div className="opal-step-strip" aria-label="Evacuation readiness steps">
+                  <span className={deviceLocation ? "step-done" : "step-now"}>1. GPS</span>
+                  <span className={alertActive ? "step-done" : ""}>2. Alert</span>
+                  <span className={activeAlt ? "step-done" : ""}>3. Green Route</span>
+                </div>
+
+                {weather?.vehicle_advisory ? (
+                  <div className={`route-vehicle-chip tier-${weather.vehicle_advisory.tier}`}>
+                    <strong>Safer vehicle: {weather.vehicle_advisory.recommended_vehicle}</strong>
+                    <span>
+                      {weather.vehicle_advisory.flood_rise_rate} · {weather.vehicle_advisory.avoid}
+                    </span>
+                  </div>
+                ) : null}
+
+                {showMapInstructions && simState?.currentStep ? (
+                  <div className={`route-turn-banner ${simState.arrived ? "is-arrived" : ""}`}>
+                    <span className="turn-icon">{simState.currentStep.icon}</span>
+                    <div>
+                      <strong>{simState.currentStep.instruction}</strong>
+                      <small>
+                        Step {simState.currentStep.index + 1} of {navPlan.steps.length} ·{" "}
+                        {Math.round(simProgress * 100)}% complete
+                      </small>
+                    </div>
+                  </div>
+                ) : null}
+
+                {alternatives.length > 1 ? (
+                  <div className="evac-alt-list" aria-label="Shelter alternatives">
+                    {alternatives.map((alt, idx) => (
+                      <button
+                        key={`${alt.rank}-${alt.shelter.name}`}
+                        className={`evac-alt-btn ${idx === activeAltIndex ? "active" : ""}`}
+                        onClick={() => {
+                          setSelectedAltIndex(idx);
+                          setSimRunning(false);
+                          setSimProgress(0);
+                          lastSpokenStepRef.current = -1;
+                          stopSpeech();
+                        }}
+                      >
+                        <span>#{alt.rank} {alt.shelter.name}</span>
+                        <small>~{alt.estimated_time_min}m · {alt.avoids_all_mapped_hazard ? "Dry" : "Exit wet"}</small>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="app-sheet-footer-row">
+                  <span className="evac-demo-badge">DEMO · NOT OFFICIAL EVACUATION GUIDANCE</span>
+                  {simProgress > 0 ? (
+                    <button
+                      className="sim-btn"
+                      onClick={() => {
+                        setSimRunning(false);
+                        setSimProgress(0);
+                        lastSpokenStepRef.current = -1;
+                        stopSpeech();
+                      }}
+                    >
+                      ↺ Reset locator
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <div className="map-view-controls" aria-label="Map controls">
+            {zones.length > 0 && onSelectZone ? (
+              <select
+                className="zone-select-pill"
+                aria-label="India flood danger zone"
+                value={selectedZoneId}
+                onChange={(e) => onSelectZone(e.target.value)}
+              >
+                {zones.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    {z.state} · {z.name}
+                  </option>
+                ))}
+              </select>
             ) : null}
-            <span>
-              {weather?.available && weather.current && weather.forecast
-                ? `${isAppMode ? "" : demoMode ? "⛈ Demo " : weather.alert_recommended ? "⛈ Alert " : "☀ "}${weather.current.temperature_c}°C · ${weather.forecast.next_24h_rain_mm}mm`
-                : isAppMode
-                ? "Weather"
-                : "☀ Live weather"}
-            </span>
-          </button>
-        ) : null}
-        <button
-          className={`${isAppMode ? "glass-icon-btn" : ""} ${view === "top" ? "active" : ""}`}
-          onClick={() => applyView("top")}
-          title="Top-down satellite view"
-        >
-          {isAppMode ? <GlassTopViewIcon size={17} /> : null}
-          <span>{isAppMode ? "Top" : "⌖ Top"}</span>
-        </button>
-        <button
-          className={`${isAppMode ? "glass-icon-btn" : ""} ${view === "tilt3d" ? "active" : ""}`}
-          onClick={() => applyView("tilt3d")}
-          title="Tilted 3D buildings view"
-        >
-          {isAppMode ? <Glass3dIcon size={17} /> : null}
-          <span>{isAppMode ? "3D" : "◩ 3D"}</span>
-        </button>
-        {!isAppMode ? (
-          <>
+            {onLocateMe ? (
+              <button
+                className={focusSource === "gps" && deviceLocation ? "locate-btn-active" : "roads-toggle"}
+                onClick={onLocateMe}
+                disabled={locating}
+                title="Detect this device's live location and route to the nearest optimised shelter"
+              >
+                <span>{locating ? "Locating…" : "◎ My GPS"}</span>
+              </button>
+            ) : null}
+            {onOpenWeatherAlert ? (
+              <button
+                className={
+                  weather?.alert_recommended || demoMode
+                    ? "weather-pill-alert"
+                    : "weather-pill-btn"
+                }
+                onClick={onOpenWeatherAlert}
+                title="Live weather broadcast, historical model baseline & evacuation guidelines"
+              >
+                <span>
+                  {weather?.available && weather.current && weather.forecast
+                    ? `${demoMode ? "⛈ Demo " : weather.alert_recommended ? "⛈ Alert " : "☀ "}${weather.current.temperature_c}°C · ${weather.forecast.next_24h_rain_mm}mm`
+                    : "☀ Live weather"}
+                </span>
+              </button>
+            ) : null}
+            <button
+              className={view === "top" ? "active" : ""}
+              onClick={() => applyView("top")}
+              title="Top-down satellite view"
+            >
+              <span>⌖ Top</span>
+            </button>
+            <button
+              className={view === "tilt3d" ? "active" : ""}
+              onClick={() => applyView("tilt3d")}
+              title="Tilted 3D buildings view"
+            >
+              <span>◩ 3D</span>
+            </button>
             <button
               className={view === "corridor" ? "active" : ""}
               onClick={() => applyView("corridor")}
@@ -1351,130 +1764,200 @@ export function AssamMap({
             >
               ◉ World
             </button>
-          </>
-        ) : null}
-        {onToggleDemoMode ? (
-          <button
-            className={`${isAppMode ? "glass-icon-btn" : ""} ${
-              demoMode ? "demo-toggle-on" : "demo-toggle-off"
-            }`}
-            onClick={onToggleDemoMode}
-            title="Toggle Demo Mode (shows local Flood RP1000 red/green zones, storm alert & evacuation routes)"
-          >
-            {isAppMode ? <GlassDemoIcon size={17} active={demoMode} /> : null}
-            <span>{demoMode ? (isAppMode ? "Demo" : "● Demo ON") : "Demo OFF"}</span>
-          </button>
-        ) : null}
-        {!isAppMode ? (
-          <button
-            className={legendOpen ? "active roads-toggle" : "roads-toggle"}
-            onClick={() => setLegendOpen((v) => !v)}
-          >
-            {legendOpen ? "Hide key" : "Key"}
-          </button>
-        ) : null}
-      </div>
-      {!isAppMode && legendOpen && (
-        <div className="map-mapkey">
-          <strong>MAP LAYERS</strong>
-          <span>
-            <i className="key-dot key-road" />
-            OpenFreeMap roads &amp; 3D buildings
-          </span>
-          <span>
-            <i className="key-dot key-shelter" />
-            Green dot: shelter outside mapped flood ({shelters.filter((s) => s.outside_mapped_flood !== false).length})
-          </span>
-          {floodInfo?.available ? (
-            <>
-              <span>
-                <i className="key-dot key-red" />
-                High modelled depth (&ge;3 m)
-              </span>
-              <span>
-                <i className="key-dot key-amber" />
-                Lower modelled depth (&lt;3 m)
-              </span>
-              <span>
-                <i className="key-dot key-green" />
-                No flooding mapped in RP100
-              </span>
-            </>
-          ) : (
-            <small className="hazard-unavailable-note">
-              Hazard layer unavailable — gauges colored by archived warning/danger status.
-            </small>
-          )}
-          <small>
-            JRC CEMS-GloFAS 100-year modelled flood hazard. Green shows unflooded cells in this scenario only.
-          </small>
-        </div>
-      )}
-      <span className="map-context-note">
-        {demoMode
-          ? "DEMO MODE · Flood RP100/1000 red zone, green shelter zone & green evacuation routes"
-          : boundaryMessage}
-      </span>
-      {(alertActive || routeBusy || routeResult) && (
-        <div className={`evac-route-card ${alertActive ? "is-alert" : ""}`} role="status">
-          {alertActive ? (
-            <div className="evac-alert-pill">
-              <strong>FLOOD ALERT ACTIVE · GREEN EVACUATION ROUTE</strong>
-              <span>{alertReason || "Showing routes outside mapped flood cells"}</span>
-            </div>
-          ) : null}
-          <div className="evac-route-head">
-            <span className="evac-demo-badge">DEMO · NOT OFFICIAL EVACUATION GUIDANCE</span>
+            {onToggleDemoMode ? (
+              <button
+                className={demoMode ? "demo-toggle-on" : "demo-toggle-off"}
+                onClick={onToggleDemoMode}
+                title="Toggle Demo Mode (shows local Flood RP1000 red/green zones, storm alert & evacuation routes)"
+              >
+                <span>{demoMode ? "● Demo ON" : "Demo OFF"}</span>
+              </button>
+            ) : null}
             <button
-              className="evac-clear-btn"
-              onClick={() => setRouteResult(null)}
-              title="Clear route"
+              className={legendOpen ? "active roads-toggle" : "roads-toggle"}
+              onClick={() => setLegendOpen((v) => !v)}
             >
-              ✕
+              {legendOpen ? "Hide key" : "Key"}
             </button>
           </div>
-          {isAppMode ? (
-            <div className="opal-step-strip" aria-label="Evacuation readiness steps">
-              <span className={deviceLocation ? "step-done" : "step-now"}>1. GPS</span>
-              <span className={alertActive ? "step-done" : ""}>2. Alert</span>
-              <span className={activeAlt ? "step-done" : ""}>3. Green Route</span>
-            </div>
-          ) : null}
-          {routeBusy ? (
-            <p>Finding fastest green routes &amp; deflecting mapped flood areas…</p>
-          ) : activeAlt ? (
-            <>
-              <strong>
-                {routeOriginLabel} → {activeAlt.shelter.name} ({activeAlt.shelter.category})
-              </strong>
+          {legendOpen && (
+            <div className="map-mapkey">
+              <strong>MAP LAYERS</strong>
               <span>
-                ~{activeAlt.estimated_time_min} min ({activeAlt.distance_m} m) ·{" "}
-                {activeAlt.avoids_all_mapped_hazard
-                  ? "Deflects every mapped RP100 flood cell"
-                  : `Exits mapped flood (${activeAlt.hazard_edges_crossed} wet segment(s)) then deflects hazard`}
+                <i className="key-dot key-road" />
+                OpenFreeMap roads &amp; 3D buildings
               </span>
-              {alternatives.length > 1 ? (
-                <div className="evac-alt-list" aria-label="Evacuation route possibilities">
-                  {alternatives.map((alt, idx) => (
-                    <button
-                      key={`${alt.rank}-${alt.shelter.name}`}
-                      className={`evac-alt-btn ${idx === activeAltIndex ? "active" : ""}`}
-                      onClick={() => setSelectedAltIndex(idx)}
-                      title={`${alt.shelter.name} (${alt.shelter.category})`}
-                    >
-                      <span>#{alt.rank} {alt.shelter.name}</span>
-                      <small>~{alt.estimated_time_min}m · {alt.avoids_all_mapped_hazard ? "Dry" : "Exit wet"}</small>
-                    </button>
-                  ))}
+              <span>
+                <i className="key-dot key-shelter" />
+                Green dot: shelter outside mapped flood ({shelters.filter((s) => s.outside_mapped_flood !== false).length})
+              </span>
+              {floodInfo?.available ? (
+                <>
+                  <span>
+                    <i className="key-dot key-red" />
+                    High modelled depth (&ge;3 m)
+                  </span>
+                  <span>
+                    <i className="key-dot key-amber" />
+                    Lower modelled depth (&lt;3 m)
+                  </span>
+                  <span>
+                    <i className="key-dot key-green" />
+                    No flooding mapped in RP100
+                  </span>
+                </>
+              ) : (
+                <small className="hazard-unavailable-note">
+                  Hazard layer unavailable — gauges colored by archived warning/danger status.
+                </small>
+              )}
+              <small>
+                JRC CEMS-GloFAS 100-year modelled flood hazard. Green shows unflooded cells in this scenario only.
+              </small>
+            </div>
+          )}
+          <span className="map-context-note">
+            {demoMode
+              ? "DEMO MODE · Flood RP100/1000 red zone, green shelter zone & green evacuation routes"
+              : boundaryMessage}
+          </span>
+          {(alertActive || routeBusy || routeResult) && (
+            <div className={`evac-route-card ${alertActive ? "is-alert" : ""}`} role="status">
+              {alertActive ? (
+                <div className="evac-alert-pill">
+                  <strong>FLOOD ALERT ACTIVE · GREEN EVACUATION ROUTE</strong>
+                  <span>{alertReason || "Showing routes outside mapped flood cells"}</span>
                 </div>
               ) : null}
-            </>
-          ) : routeResult ? (
-            <p>{routeResult.message ?? "No evacuation route found for that point."}</p>
-          ) : (
-            <p>Preparing green evacuation route options…</p>
+              <div className="evac-route-head">
+                <span className="evac-demo-badge">DEMO · NOT OFFICIAL EVACUATION GUIDANCE</span>
+                <button
+                  className="evac-clear-btn"
+                  onClick={() => setRouteResult(null)}
+                  title="Clear route"
+                >
+                  ✕
+                </button>
+              </div>
+              {routeBusy ? (
+                <p>Finding fastest green routes &amp; deflecting mapped flood areas…</p>
+              ) : activeAlt ? (
+                <>
+                  <strong>
+                    {routeOriginLabel} → {activeAlt.shelter.name} ({activeAlt.shelter.category})
+                  </strong>
+                  <span>
+                    ~{simState && (simRunning || simProgress > 0) ? simState.remainingMin : activeAlt.estimated_time_min} min (
+                    {simState && (simRunning || simProgress > 0) ? `${simState.remainingM} m left` : `${activeAlt.distance_m} m`}) ·{" "}
+                    {activeAlt.avoids_all_mapped_hazard
+                      ? "Deflects every mapped RP100 flood cell"
+                      : `Exits mapped flood (${activeAlt.hazard_edges_crossed} wet segment(s)) then deflects hazard`}
+                  </span>
+                  {weather?.vehicle_advisory ? (
+                    <div className={`route-vehicle-chip tier-${weather.vehicle_advisory.tier}`}>
+                      <strong>Safer vehicle: {weather.vehicle_advisory.recommended_vehicle}</strong>
+                      <span>
+                        {weather.vehicle_advisory.flood_rise_rate} · {weather.vehicle_advisory.avoid}
+                      </span>
+                    </div>
+                  ) : null}
+                  {showMapInstructions && simState?.currentStep ? (
+                    <div className={`route-turn-banner ${simState.arrived ? "is-arrived" : ""}`}>
+                      <span className="turn-icon">{simState.currentStep.icon}</span>
+                      <div>
+                        <strong>{simState.currentStep.instruction}</strong>
+                        <small>
+                          {simState.arrived
+                            ? "Evacuation complete · locator unlocked"
+                            : `Step ${simState.currentStep.index + 1} of ${navPlan.steps.length} · ${Math.round(simProgress * 100)}% complete`}
+                        </small>
+                      </div>
+                    </div>
+                  ) : null}
+                  <div className="route-sim-controls" aria-label="Evacuation movement and voice controls">
+                    <button
+                      className={simRunning ? "sim-btn active" : "sim-btn"}
+                      onClick={() => {
+                        if (simProgress >= 0.999) {
+                          setSimProgress(0);
+                          lastSpokenStepRef.current = -1;
+                          setSimRunning(true);
+                        } else {
+                          setSimRunning((r) => !r);
+                        }
+                      }}
+                    >
+                      {simRunning ? "⏸ Pause" : simProgress >= 0.999 ? "↺ Replay move" : simProgress > 0 ? "▶ Resume" : "▶ Simulate move"}
+                    </button>
+                    {simProgress > 0 ? (
+                      <button
+                        className="sim-btn"
+                        onClick={() => {
+                          setSimRunning(false);
+                          setSimProgress(0);
+                          lastSpokenStepRef.current = -1;
+                          stopSpeech();
+                        }}
+                      >
+                        ✕ Reset
+                      </button>
+                    ) : null}
+                    <button
+                      className={voiceEnabled ? "sim-btn active" : "sim-btn"}
+                      onClick={() => {
+                        setVoiceEnabled((v) => {
+                          const next = !v;
+                          if (next && simState?.currentStep) {
+                            lastSpokenStepRef.current = simState.currentStep.index;
+                            speakInstruction(simState.currentStep.instruction);
+                          } else if (!next) {
+                            stopSpeech();
+                          }
+                          return next;
+                        });
+                      }}
+                      title="Toggle Google Maps-style spoken turn-by-turn instructions"
+                    >
+                      {voiceEnabled ? "🔊 Voice ON" : "🔇 Voice OFF"}
+                    </button>
+                    <button
+                      className={showMapInstructions ? "sim-btn active" : "sim-btn"}
+                      onClick={() => setShowMapInstructions((v) => !v)}
+                      title="Show or hide turn-by-turn text instructions on the map"
+                    >
+                      {showMapInstructions ? "📖 On-map ON" : "📖 On-map OFF"}
+                    </button>
+                  </div>
+                  {alternatives.length > 1 ? (
+                    <div className="evac-alt-list" aria-label="Evacuation route possibilities">
+                      {alternatives.map((alt, idx) => (
+                        <button
+                          key={`${alt.rank}-${alt.shelter.name}`}
+                          className={`evac-alt-btn ${idx === activeAltIndex ? "active" : ""}`}
+                          onClick={() => {
+                            setSelectedAltIndex(idx);
+                            setSimRunning(false);
+                            setSimProgress(0);
+                            lastSpokenStepRef.current = -1;
+                            stopSpeech();
+                          }}
+                          title={`${alt.shelter.name} (${alt.shelter.category})`}
+                        >
+                          <span>#{alt.rank} {alt.shelter.name}</span>
+                          <small>~{alt.estimated_time_min}m · {alt.avoids_all_mapped_hazard ? "Dry" : "Exit wet"}</small>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : routeResult ? (
+                <p>{routeResult.message ?? "No evacuation route found for that point."}</p>
+              ) : (
+                <p>Preparing green evacuation route options…</p>
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
       <div className="map-attribution-link">
         <a
