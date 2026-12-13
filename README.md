@@ -1,4 +1,84 @@
-# City Disaster Flood Simulation
+# safEvac — Flood Research & Evacuation Simulation Website (`simba` branch)
+
+**Live Website (Research & Simulation):** https://safevac-ui.vercel.app/  
+**Live Civilian App Mode:** https://safevac-ui.vercel.app/?mode=app  
+**Repository:** https://github.com/Sharadhi18/safEvac
+
+This branch (`simba`) hosts the **safEvac** web platform (FastAPI + React/Vite + MapLibre GL JS + MongoDB) for Assam river-stage research, India-wide RP100 flood hazard visualization, and evacuation route simulation. The dedicated Android/desktop civilian app packaging lives on the [`safevac-app`](https://github.com/Sharadhi18/safEvac/tree/safevac-app) branch.
+
+---
+
+## Summary of Changes Made on `simba`
+
+### 1. Interactive Spatial Map & Dual Viewpoints (MapLibre GL JS)
+- **Top View:** Esri World Imagery satellite base layer with OpenFreeMap road lines and labels.
+- **Tilted 3D View:** Same geographic corridor rendered with extruded OpenStreetMap 3D buildings.
+- **Multi-Scale Navigation:** Quick switches across **Assam**, **India**, and **World** views, plus a zone selector dropdown on the website.
+
+### 2. Georeferenced Flood Hazard Layer (JRC CEMS-GloFAS RP100)
+- Built from real georeferenced JRC CEMS-GloFAS 100-year return period (`RP100`) flood hazard GeoTIFF tiles (`backend/data_pipeline/prepare_glofas_assam.py`) covering **10 India tiles**, **14 India danger zones**, and **33 mappable Assam gauge stations**.
+- Colour encoding:
+  - **Red:** High modelled flood depth (≥ 3 m)
+  - **Amber:** Lower modelled flood depth (< 3 m)
+  - **Green:** No flooding mapped in this RP100 scenario *(never labeled "safe")*
+
+### 3. Evacuation Routing, Movement Simulation & Vehicle Advisor
+- **Hazard-Deflecting Green Routes:** Uses OpenStreetMap road networks and filtered shelters (hospitals, schools, colleges, universities, relief shelters, community centres) to compute ranked `#1 / #2 / #3` evacuation routes avoiding mapped flood cells.
+- **Flood Alert Mode:** Automatically highlights the active green evacuation route when an alert is triggered.
+- **Route Movement Simulation:** Simulates civilian travel along the selected evacuation route on the website, paired with on-map and voice turn-by-turn directions.
+- **Rainfall-Based Safer Vehicle Advisor:** Recommends appropriate travel modes based on live rainfall intensity and flood-rise rate.
+- **Live Weather Integration:** Pulls live Open-Meteo weather readings and links them to Alert Mode.
+- **GPS Stability Fix:** Fixed camera snap-back so live GPS stays active without pulling the viewport away when browsing Assam or other regions.
+
+### 4. Historical Assam River-Stage Research & ML Dashboard
+- **Four Offline Logistic-Regression Artifacts:** Warning and Danger classifiers at `D+1` and `D+2` calendar-day horizons trained on archived Assam river-stage records.
+- **Research Tabs:** Overview, River Stations, Predictions, Historical Analysis (frozen-test backtest), Model Performance, Model Features, and Scenario Lab (CSV template, validation, upload).
+- **MongoDB Integration:** Connects to local MongoDB (`127.0.0.1:27017`) for run metadata and health status (`/api/health`).
+
+### 5. Website vs. Civilian App Mode Separation
+- **Website (`/`):** Retains the full research dashboard, location dropdown, Demo Mode simulation controls, and original pixel icons.
+- **Civilian App Mode (`?mode=app`):** Streamlined Liquid Glass map-only UI with `Top` & `3D` views, selectable optimised shelters, live background GPS, and a talking pixel medic companion (no Demo Mode).
+
+---
+
+## Local Development Setup
+
+Start MongoDB (`127.0.0.1:27017`), then launch the backend API (`8010`) and Vite frontend (`5175`):
+
+```powershell
+# Backend API (port 8010)
+cd backend
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8010
+
+# Frontend Website (port 5175, proxies /api -> 8010)
+cd frontend
+npm install
+npm run dev -- --port 5175 --strictPort
+```
+
+Run backend tests and frontend production build:
+
+```powershell
+# Backend test suite
+cd backend
+python -m pytest -q
+
+# Frontend type-check & build
+cd frontend
+npm run build
+```
+
+---
+
+## Important Limitations & Disclaimers
+- **Demo Evacuation Guidance:** All evacuation routes are explicitly labeled **`demo, not official evacuation guidance`**.
+- **No Live Gauge Feed:** The Assam river-stage models are retrospective research artifacts; no live river gauge feed or operational forecast is connected.
+- **RP100 Interpretation:** Green JRC CEMS-GloFAS cells mean no flooding was mapped in the 100-year modelled scenario only, not guaranteed safety.
+- **Git-Ignored Local Files:** `.env`, `data/historical/raw/`, `work/`, and compiled `.apk` binaries are excluded from version control.
+
+---
+
+## Legacy Local Flood Simulation Engine (Python / NumPy / QGIS)
 
 Local, backend-first flood simulation demonstrator. The simulation engine uses ordinary Python, NumPy and Pillow; it does not import or require QGIS. The one-command demo optionally creates and opens a QGIS desktop project after the backend run.
 
