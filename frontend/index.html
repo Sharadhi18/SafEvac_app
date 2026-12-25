@@ -22,17 +22,30 @@
         let cachedApprox = null;
         function fetchApprox() {
           if (cachedApprox) return Promise.resolve(cachedApprox);
-          return fetch("https://get.geojs.io/v1/ip/geo.json")
+          return fetch("https://ipwho.is/")
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
               const lat = Number(d && d.latitude);
               const lon = Number(d && d.longitude);
-              if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-              cachedApprox = {
-                coords: { latitude: lat, longitude: lon, accuracy: 2500, altitude: null, altitudeAccuracy: null, heading: null, speed: null },
-                timestamp: Date.now()
-              };
-              return cachedApprox;
+              if (d && d.success !== false && Number.isFinite(lat) && Number.isFinite(lon)) {
+                cachedApprox = {
+                  coords: { latitude: lat, longitude: lon, accuracy: 2500, altitude: null, altitudeAccuracy: null, heading: null, speed: null },
+                  timestamp: Date.now()
+                };
+                return cachedApprox;
+              }
+              return fetch("https://get.geojs.io/v1/ip/geo.json")
+                .then((r2) => (r2.ok ? r2.json() : null))
+                .then((d2) => {
+                  const lat2 = Number(d2 && d2.latitude);
+                  const lon2 = Number(d2 && d2.longitude);
+                  if (!Number.isFinite(lat2) || !Number.isFinite(lon2)) return null;
+                  cachedApprox = {
+                    coords: { latitude: lat2, longitude: lon2, accuracy: 5000, altitude: null, altitudeAccuracy: null, heading: null, speed: null },
+                    timestamp: Date.now()
+                  };
+                  return cachedApprox;
+                });
             })
             .catch(() => null);
         }
