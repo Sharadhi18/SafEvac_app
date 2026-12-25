@@ -1,47 +1,48 @@
-# safEvac — Civilian Flood Evacuation App (`safevac-app` branch, v0.5.0)
+# safEvac — Flood Research Website & Civilian Evacuation App (`v0.5.0`)
 
 **Live Civilian App (Vercel Production):** https://safevac-ui.vercel.app/?mode=app  
-**Research & Simulation Website (`simba` branch):** https://safevac-ui.vercel.app/  
-**Repository:** https://github.com/Sharadhi18/safEvac
+**Live Research & Simulation Website:** https://safevac-ui.vercel.app/  
+**Repository:** https://github.com/Sharadhi18/SafEvac_app
 
-This branch (`safevac-app`) packages the **safEvac Civilian App** for Android phones (`android/`, APK `v0.5.0` / `versionCode = 5`) and Windows desktop app-window launchers. It loads the live `?mode=app` Liquid Glass interface backed by MapLibre GL JS, JRC CEMS-GloFAS RP100 flood hazard tiles, OpenStreetMap shelters, and live weather broadcasts.
-
----
-
-## Summary of Changes Made on `safevac-app`
-
-### 1. Liquid Glass Mobile-First UI (`v0.3.0` – `v0.5.0`)
-- **Translucent Liquid Glass Controls:** Frosted glass floating header, circular quick-action buttons (GPS recenter, Flood Alert bell, Voice toggle), and an expandable Liquid Glass bottom sheet inspired by clean 2025 mobile travel/map design.
-- **Dual Map Viewpoints (`Top` & `3D`):** Both **Top** (Esri World Imagery satellite + OpenFreeMap roads/labels) and tilted **3D** (extruded OpenStreetMap buildings) toggles are built directly into the bottom sheet alongside **Optimised Route** and **Weather**.
-- **Civilian-Only Layout:** Removed Demo Mode, the location dropdown, and the `1. GPS | 2. Alert | 3. Green Route` step bar from App Mode so civilians see a clean, live-ready map (while the research website at `/` keeps all simulation and research tabs).
-
-### 2. Always-On Device GPS & Free Map Browsing (`v0.4.0`)
-- **Live Device Location:** Uses Android WebView geolocation (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`) and browser GPS to track the user's real-time position.
-- **Zero Snap-Back Browsing:** Fixed the camera snap-back glitch so GPS stays active in the background while users freely pan and inspect flood zones in Assam or anywhere else in India (useful both during emergencies and for property buyers checking flood-prone zones).
-
-### 3. Optimised Shelter Routing & Destination Picker (`v0.5.0`)
-- **Hazard-Deflecting Green Routes:** Computes evacuation routes from the user's location to nearby OpenStreetMap shelters (hospitals, schools, colleges, universities, relief shelters, community centres) while deflecting mapped JRC CEMS-GloFAS RP100 flood cells.
-- **Selectable Destination Chips:** Highlights the top **`★ Optimised`** shelter and lets users choose among `#1 / #2 / #3` nearby shelter destinations.
-
-### 4. Talking Pixel Medic Guide Character (`v0.5.0`)
-- **Pixel Medic Companion:** Displays a pastel-pink pixel medic sprite at the user's location with **all `"you are here"` text removed** for a clean map.
-- **Spoken Directions & Speech Bubble:** The character speaks evacuation directions in a friendly companion voice (custom pitch/rate), displays a floating Liquid Glass speech bubble above the sprite, plays a subtle talking bounce animation, and repeats guidance when tapped.
-
-### 5. Live Weather Broadcast & Flood Alert Mode
-- **Live Weather Feed:** Connects Open-Meteo live rainfall and weather telemetry directly into the app's Flood Alert mode.
-- **Alert-to-Evacuation Flow:** Alerts civilians to incoming flood conditions and guides them onto the optimised green evacuation route once accepted, paired with a rainfall-based **Safer Vehicle Advisor**.
-
-### 6. Android & Desktop App Packaging (`v0.2.0` – `v0.5.0`)
-- **Android WebView App (`android/`):** Targets API 35, hosts `https://safevac-ui.vercel.app/?mode=app` directly with geolocation permission bridging and clean Gradle build (`versionCode = 5`, `versionName = "0.5.0"`).
-- **Windows Desktop App:** Supports launching the Civilian App as a standalone frameless desktop app window (`safEvac.lnk`).
+`SafEvac_app` hosts both the **Civilian Mobile & Desktop App** (`main` branch, Android APK `v0.5.0` / `versionCode = 5`) and the **Research & Simulation Website** (`website` branch, FastAPI + React/Vite + MapLibre GL JS + MongoDB).
 
 ---
 
-## Build & Run the Android App
+## 1. Civilian Flood Evacuation App (`?mode=app`, `v0.5.0`)
+- **Liquid Glass Mobile-First UI:** Translucent frosted glass header, circular quick-action buttons (GPS recenter, Flood Alert bell, Voice toggle), and an expandable Liquid Glass bottom sheet.
+- **Dual Map Viewpoints (`Top` & `3D`):** Both **Top** (Esri World Imagery satellite + OpenFreeMap roads/labels) and tilted **3D** (extruded OpenStreetMap buildings) toggles built directly into the bottom sheet alongside **Optimised Route** and **Weather**.
+- **Always-On Device GPS & Free Map Browsing:** Uses Android WebView geolocation (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`) and browser GPS without camera snap-back, supporting both live emergency evacuation and nationwide flood-zone inspection for property buyers.
+- **Optimised Shelter Routing & Destination Picker:** Highlights the top **`★ Optimised`** OpenStreetMap shelter (hospitals, schools, colleges, universities, relief shelters, civic halls) and lets users switch among ranked `#1 / #2 / #3` dry destinations.
+- **Talking Pixel Medic Guide Character:** Pastel-pink pixel medic sprite with no `"you are here"` text clutter; speaks evacuation directions in a companion voice with a floating Liquid Glass speech bubble and tap-to-speak repeat.
+- **Live Weather Broadcast & Flood Alert Mode:** Connects live Open-Meteo rainfall telemetry to Flood Alert mode and a rainfall-based **Safer Vehicle Advisor**.
+- **Android & Desktop Packaging:** Android WebView wrapper (`android/`, API 35) and Windows standalone desktop launcher (`safEvac.exe`).
 
-Open the `android/` folder in **Android Studio**, sync Gradle, and run the `app` configuration on an API 35 emulator or physical Android phone.
+---
 
-To build and test the debug APK from PowerShell:
+## 2. Research & Simulation Website (`/`)
+- **Interactive Spatial Map:** Dual Top/3D views plus **Assam**, **India**, and **World** camera presets and a 14-zone India flood corridor selector.
+- **Georeferenced JRC CEMS-GloFAS RP100 Flood Layer:** Preprocessed from 10 India GeoTIFF tiles (`backend/data_pipeline/prepare_glofas_assam.py`, 33 mappable Assam gauge stations); Red = high depth (≥ 3 m), Amber = lower depth (< 3 m), Green = no flooding mapped in RP100.
+- **Historical Assam ML Dashboard & Scenario Lab:** Four offline logistic-regression classifiers (`D+1` / `D+2`, warning / danger) trained on 91,623 historical station-day rows, frozen-test backtesting, Model Performance, Model Features, and Scenario Lab CSV upload/validation.
+- **Route Movement Simulation:** Animates step-by-step travel along hazard-deflecting green evacuation routes with on-map and spoken turn-by-turn guidance.
+
+---
+
+## Local Development & Android Build
+
+Start MongoDB (`127.0.0.1:27017`), then launch the FastAPI backend (`8010`) and Vite frontend (`5175`):
+
+```powershell
+# Backend API (port 8010)
+cd backend
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8010
+
+# Frontend Website (port 5175, proxies /api -> 8010)
+cd frontend
+npm install
+npm run dev -- --port 5175 --strictPort
+```
+
+Build and test the Android debug APK from `android/`:
 
 ```powershell
 cd android
@@ -49,7 +50,7 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 .\gradlew.bat assembleDebug testDebugUnitTest --no-daemon
 ```
 
-The built APK is generated at `android/app/build/outputs/apk/debug/app-debug.apk` (compiled `.apk` binaries are git-ignored). For local emulator testing against a local dev server instead of Vercel, run:
+For local emulator testing against local dev servers instead of Vercel:
 
 ```powershell
 adb reverse tcp:8010 tcp:8010
@@ -59,9 +60,10 @@ adb reverse tcp:5175 tcp:5175
 ---
 
 ## Important Limitations & Disclaimers
-- **Demo Evacuation Guidance:** Evacuation routes are labeled **`demo, not official evacuation guidance`**.
-- **RP100 Flood Layer:** Red = high modelled depth (≥ 3 m), Amber = lower modelled depth (< 3 m), Green = no flooding mapped in the 100-year modelled scenario *(never guaranteed safe)*.
-- **No Live River Gauge Feed:** Historical Assam river-stage models on the research website do not provide live operational river forecasts.
+- **Demo Evacuation Guidance:** All evacuation routes are explicitly labeled **`demo, not official evacuation guidance`**.
+- **No Live Gauge Feed:** The Assam river-stage models are retrospective research artifacts; no live river gauge feed or operational forecast is connected.
+- **RP100 Interpretation:** Red = high modelled depth (≥ 3 m), Amber = lower modelled depth (< 3 m), Green = no flooding mapped in the 100-year modelled scenario *(never guaranteed safety)*.
+- **Git-Ignored Local Files:** `.env`, `data/historical/raw/`, `work/`, and compiled `.apk` binaries are excluded from version control.
 
 ---
 
