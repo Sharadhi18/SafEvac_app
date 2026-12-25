@@ -318,15 +318,26 @@ export function AssamTwin() {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
-      const resp = await fetch("https://get.geojs.io/v1/ip/geo.json", {
+      const resp = await fetch("https://ipwho.is/", {
         signal: controller.signal,
       });
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as { latitude?: string; longitude?: string };
-      const lat = Number(data.latitude);
-      const lon = Number(data.longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-      return { lat, lon, accuracy: 2500 };
+      if (resp.ok) {
+        const data = (await resp.json()) as { success?: boolean; latitude?: number; longitude?: number };
+        const lat = Number(data.latitude);
+        const lon = Number(data.longitude);
+        if (data.success !== false && Number.isFinite(lat) && Number.isFinite(lon)) {
+          return { lat, lon, accuracy: 2500 };
+        }
+      }
+      const resp2 = await fetch("https://get.geojs.io/v1/ip/geo.json", {
+        signal: controller.signal,
+      });
+      if (!resp2.ok) return null;
+      const data2 = (await resp2.json()) as { latitude?: string; longitude?: string };
+      const lat2 = Number(data2.latitude);
+      const lon2 = Number(data2.longitude);
+      if (!Number.isFinite(lat2) || !Number.isFinite(lon2)) return null;
+      return { lat: lat2, lon: lon2, accuracy: 5000 };
     } catch {
       return null;
     } finally {
