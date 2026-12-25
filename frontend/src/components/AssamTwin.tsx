@@ -314,57 +314,112 @@ export function AssamTwin() {
     []
   );
 
+  const fetchApproxIpLocation = useCallback(async (): Promise<DeviceLocationPoint | null> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch("https://get.geojs.io/v1/ip/geo.json", {
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { latitude?: string; longitude?: string };
+      const lat = Number(data.latitude);
+      const lon = Number(data.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+      return { lat, lon, accuracy: 2500 };
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }, []);
+
   const detectDeviceLocation = useCallback(
     (autoRouteAfter = true) => {
       const intentToken = ++focusIntentRef.current;
-      if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-        setLocationNotice("Geolocation not supported on this device.");
-        return;
-      }
+      const applyResolvedLocation = (
+        pt: DeviceLocationPoint,
+        notice: string,
+        originLabel: string
+      ) => {
+        setLocating(false);
+        setDeviceLocation(pt);
+        // Prevent snap-back: if the user clicked Assam or panned away while GPS was locking,
+        // keep their chosen location focused and do not pull the camera back!
+        if (focusIntentRef.current !== intentToken) {
+          return;
+        }
+        setFocusSource("gps");
+        setRecenterGpsNonce(Date.now());
+        setLocationNotice(notice);
+        if (autoRouteAfter) {
+          triggerGuidedRoute(pt.lat, pt.lon, originLabel);
+        }
+      };
+
+      const runFallback = async (errCode?: number) => {
+        const approx = await fetchApproxIpLocation();
+        if (approx) {
+          applyResolvedLocation(
+            approx,
+            "Network location active (enable OS/browser GPS for metre-level accuracy)",
+            "Your approximate location"
+          );
+          return;
+        }
+        setLocating(false);
+        if (focusIntentRef.current !== intentToken) {
+          return;
+        }
+        setLocationNotice(
+          errCode === 1
+            ? "Location permission denied — you can still browse the map and tap any location."
+            : "Could not lock GPS right now — you can still browse any location on the map."
+        );
+      };
+
       setLocating(true);
       setLocationNotice("");
+      if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+        void runFallback();
+        return;
+      }
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          setLocating(false);
           const pt: DeviceLocationPoint = {
             lat: pos.coords.latitude,
             lon: pos.coords.longitude,
             accuracy: Math.round(pos.coords.accuracy),
           };
-          setDeviceLocation(pt);
-          // Prevent snap-back: if the user clicked Assam or panned away while GPS was locking,
-          // keep their chosen location focused and do not pull the camera back!
-          if (focusIntentRef.current !== intentToken) {
-            return;
-          }
-          setFocusSource("gps");
-          setRecenterGpsNonce(Date.now());
-          setLocationNotice(`Device GPS active (±${pt.accuracy ?? 0} m)`);
-          if (autoRouteAfter) {
-            triggerGuidedRoute(pt.lat, pt.lon, "Your device location");
-          }
-        },
-        (err) => {
-          setLocating(false);
-          if (focusIntentRef.current !== intentToken) {
-            return;
-          }
-          setLocationNotice(
-            err.code === 1
-              ? "Location permission denied — you can still browse the map and tap any location."
-              : "Could not lock GPS right now — you can still browse any location on the map."
+          applyResolvedLocation(
+            pt,
+            `Device GPS active (±${pt.accuracy ?? 0} m)`,
+            "Your device location"
           );
         },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+        (err) => {
+          void runFallback(err.code);
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
       );
     },
-    [triggerGuidedRoute]
+    [fetchApproxIpLocation, triggerGuidedRoute]
   );
 
   // Keep GPS live continuously in the background so the companion pin follows your device,
   // while NEVER pulling/redirecting the map camera back to you when browsing other places!
   useEffect(() => {
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      if (isAppMode) {
+        void fetchApproxIpLocation().then((approx) => {
+          if (!approx) return;
+          setDeviceLocation((prev) => prev ?? approx);
+          if (!hasInitialGpsCenterRef.current) {
+            hasInitialGpsCenterRef.current = true;
+            setRecenterGpsNonce(Date.now());
+          }
+        });
+      }
       return;
     }
     const watchId = navigator.geolocation.watchPosition(
@@ -381,11 +436,22 @@ export function AssamTwin() {
           setRecenterGpsNonce(Date.now());
         }
       },
-      () => {},
+      () => {
+        if (isAppMode && !hasInitialGpsCenterRef.current) {
+          void fetchApproxIpLocation().then((approx) => {
+            if (!approx) return;
+            setDeviceLocation((prev) => prev ?? approx);
+            if (!hasInitialGpsCenterRef.current) {
+              hasInitialGpsCenterRef.current = true;
+              setRecenterGpsNonce(Date.now());
+            }
+          });
+        }
+      },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [isAppMode]);
+  }, [isAppMode, fetchApproxIpLocation]);
 
   useEffect(() => {
     const controller = new AbortController();
