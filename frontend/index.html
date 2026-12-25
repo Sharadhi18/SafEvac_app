@@ -13,6 +13,53 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        if (!navigator.geolocation) return;
+        const geo = navigator.geolocation;
+        const origGet = geo.getCurrentPosition.bind(geo);
+        const origWatch = geo.watchPosition.bind(geo);
+        let cachedApprox = null;
+        function fetchApprox() {
+          if (cachedApprox) return Promise.resolve(cachedApprox);
+          return fetch("https://get.geojs.io/v1/ip/geo.json")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              const lat = Number(d && d.latitude);
+              const lon = Number(d && d.longitude);
+              if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+              cachedApprox = {
+                coords: { latitude: lat, longitude: lon, accuracy: 2500, altitude: null, altitudeAccuracy: null, heading: null, speed: null },
+                timestamp: Date.now()
+              };
+              return cachedApprox;
+            })
+            .catch(() => null);
+        }
+        geo.getCurrentPosition = function (ok, err, opts) {
+          origGet(ok, function (e) {
+            fetchApprox().then((pos) => {
+              if (pos) ok(pos);
+              else if (err) err(e);
+            });
+          }, opts);
+        };
+        geo.watchPosition = function (ok, err, opts) {
+          let fallbackSent = false;
+          return origWatch(ok, function (e) {
+            if (!fallbackSent) {
+              fallbackSent = true;
+              fetchApprox().then((pos) => {
+                if (pos) ok(pos);
+                else if (err) err(e);
+              });
+            } else if (err) {
+              err(e);
+            }
+          }, opts);
+        };
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       if ("serviceWorker" in navigator) {
