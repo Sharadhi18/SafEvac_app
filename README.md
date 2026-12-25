@@ -1,49 +1,35 @@
-# safEvac — Flood Research & Evacuation Simulation Website (`simba` branch)
+# safEvac — Flood Research Website & Civilian Evacuation App (`v0.5.0`)
 
-**Live Website (Research & Simulation):** https://safevac-ui.vercel.app/  
-**Live Civilian App Mode:** https://safevac-ui.vercel.app/?mode=app  
-**Repository:** https://github.com/Sharadhi18/safEvac
+**Live Civilian App (Vercel Production):** https://safevac-ui.vercel.app/?mode=app  
+**Live Research & Simulation Website:** https://safevac-ui.vercel.app/  
+**Repository:** https://github.com/Sharadhi18/SafEvac_app
 
-This branch (`simba`) hosts the **safEvac** web platform (FastAPI + React/Vite + MapLibre GL JS + MongoDB) for Assam river-stage research, India-wide RP100 flood hazard visualization, and evacuation route simulation. The dedicated Android/desktop civilian app packaging lives on the [`safevac-app`](https://github.com/Sharadhi18/safEvac/tree/safevac-app) branch.
-
----
-
-## Summary of Changes Made on `simba`
-
-### 1. Interactive Spatial Map & Dual Viewpoints (MapLibre GL JS)
-- **Top View:** Esri World Imagery satellite base layer with OpenFreeMap road lines and labels.
-- **Tilted 3D View:** Same geographic corridor rendered with extruded OpenStreetMap 3D buildings.
-- **Multi-Scale Navigation:** Quick switches across **Assam**, **India**, and **World** views, plus a zone selector dropdown on the website.
-
-### 2. Georeferenced Flood Hazard Layer (JRC CEMS-GloFAS RP100)
-- Built from real georeferenced JRC CEMS-GloFAS 100-year return period (`RP100`) flood hazard GeoTIFF tiles (`backend/data_pipeline/prepare_glofas_assam.py`) covering **10 India tiles**, **14 India danger zones**, and **33 mappable Assam gauge stations**.
-- Colour encoding:
-  - **Red:** High modelled flood depth (≥ 3 m)
-  - **Amber:** Lower modelled flood depth (< 3 m)
-  - **Green:** No flooding mapped in this RP100 scenario *(never labeled "safe")*
-
-### 3. Evacuation Routing, Movement Simulation & Vehicle Advisor
-- **Hazard-Deflecting Green Routes:** Uses OpenStreetMap road networks and filtered shelters (hospitals, schools, colleges, universities, relief shelters, community centres) to compute ranked `#1 / #2 / #3` evacuation routes avoiding mapped flood cells.
-- **Flood Alert Mode:** Automatically highlights the active green evacuation route when an alert is triggered.
-- **Route Movement Simulation:** Simulates civilian travel along the selected evacuation route on the website, paired with on-map and voice turn-by-turn directions.
-- **Rainfall-Based Safer Vehicle Advisor:** Recommends appropriate travel modes based on live rainfall intensity and flood-rise rate.
-- **Live Weather Integration:** Pulls live Open-Meteo weather readings and links them to Alert Mode.
-- **GPS Stability Fix:** Fixed camera snap-back so live GPS stays active without pulling the viewport away when browsing Assam or other regions.
-
-### 4. Historical Assam River-Stage Research & ML Dashboard
-- **Four Offline Logistic-Regression Artifacts:** Warning and Danger classifiers at `D+1` and `D+2` calendar-day horizons trained on archived Assam river-stage records.
-- **Research Tabs:** Overview, River Stations, Predictions, Historical Analysis (frozen-test backtest), Model Performance, Model Features, and Scenario Lab (CSV template, validation, upload).
-- **MongoDB Integration:** Connects to local MongoDB (`127.0.0.1:27017`) for run metadata and health status (`/api/health`).
-
-### 5. Website vs. Civilian App Mode Separation
-- **Website (`/`):** Retains the full research dashboard, location dropdown, Demo Mode simulation controls, and original pixel icons.
-- **Civilian App Mode (`?mode=app`):** Streamlined Liquid Glass map-only UI with `Top` & `3D` views, selectable optimised shelters, live background GPS, and a talking pixel medic companion (no Demo Mode).
+`SafEvac_app` hosts both the **Civilian Mobile & Desktop App** (`main` branch, Android APK `v0.5.0` / `versionCode = 5`) and the **Research & Simulation Website** (`website` branch, FastAPI + React/Vite + MapLibre GL JS + MongoDB).
 
 ---
 
-## Local Development Setup
+## 1. Civilian Flood Evacuation App (`?mode=app`, `v0.5.0`)
+- **Liquid Glass Mobile-First UI:** Translucent frosted glass header, circular quick-action buttons (GPS recenter, Flood Alert bell, Voice toggle), and an expandable Liquid Glass bottom sheet.
+- **Dual Map Viewpoints (`Top` & `3D`):** Both **Top** (Esri World Imagery satellite + OpenFreeMap roads/labels) and tilted **3D** (extruded OpenStreetMap buildings) toggles built directly into the bottom sheet alongside **Optimised Route** and **Weather**.
+- **Always-On Device GPS & Free Map Browsing:** Uses Android WebView geolocation (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`) and browser GPS without camera snap-back, supporting both live emergency evacuation and nationwide flood-zone inspection for property buyers.
+- **Optimised Shelter Routing & Destination Picker:** Highlights the top **`★ Optimised`** OpenStreetMap shelter (hospitals, schools, colleges, universities, relief shelters, civic halls) and lets users switch among ranked `#1 / #2 / #3` dry destinations.
+- **Talking Pixel Medic Guide Character:** Pastel-pink pixel medic sprite with no `"you are here"` text clutter; speaks evacuation directions in a companion voice with a floating Liquid Glass speech bubble and tap-to-speak repeat.
+- **Live Weather Broadcast & Flood Alert Mode:** Connects live Open-Meteo rainfall telemetry to Flood Alert mode and a rainfall-based **Safer Vehicle Advisor**.
+- **Android & Desktop Packaging:** Android WebView wrapper (`android/`, API 35) and Windows standalone desktop launcher (`safEvac.exe`).
 
-Start MongoDB (`127.0.0.1:27017`), then launch the backend API (`8010`) and Vite frontend (`5175`):
+---
+
+## 2. Research & Simulation Website (`/`)
+- **Interactive Spatial Map:** Dual Top/3D views plus **Assam**, **India**, and **World** camera presets and a 14-zone India flood corridor selector.
+- **Georeferenced JRC CEMS-GloFAS RP100 Flood Layer:** Preprocessed from 10 India GeoTIFF tiles (`backend/data_pipeline/prepare_glofas_assam.py`, 33 mappable Assam gauge stations); Red = high depth (≥ 3 m), Amber = lower depth (< 3 m), Green = no flooding mapped in RP100.
+- **Historical Assam ML Dashboard & Scenario Lab:** Four offline logistic-regression classifiers (`D+1` / `D+2`, warning / danger) trained on 91,623 historical station-day rows, frozen-test backtesting, Model Performance, Model Features, and Scenario Lab CSV upload/validation.
+- **Route Movement Simulation:** Animates step-by-step travel along hazard-deflecting green evacuation routes with on-map and spoken turn-by-turn guidance.
+
+---
+
+## Local Development & Android Build
+
+Start MongoDB (`127.0.0.1:27017`), then launch the FastAPI backend (`8010`) and Vite frontend (`5175`):
 
 ```powershell
 # Backend API (port 8010)
@@ -56,16 +42,19 @@ npm install
 npm run dev -- --port 5175 --strictPort
 ```
 
-Run backend tests and frontend production build:
+Build and test the Android debug APK from `android/`:
 
 ```powershell
-# Backend test suite
-cd backend
-python -m pytest -q
+cd android
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+.\gradlew.bat assembleDebug testDebugUnitTest --no-daemon
+```
 
-# Frontend type-check & build
-cd frontend
-npm run build
+For local emulator testing against local dev servers instead of Vercel:
+
+```powershell
+adb reverse tcp:8010 tcp:8010
+adb reverse tcp:5175 tcp:5175
 ```
 
 ---
@@ -73,7 +62,7 @@ npm run build
 ## Important Limitations & Disclaimers
 - **Demo Evacuation Guidance:** All evacuation routes are explicitly labeled **`demo, not official evacuation guidance`**.
 - **No Live Gauge Feed:** The Assam river-stage models are retrospective research artifacts; no live river gauge feed or operational forecast is connected.
-- **RP100 Interpretation:** Green JRC CEMS-GloFAS cells mean no flooding was mapped in the 100-year modelled scenario only, not guaranteed safety.
+- **RP100 Interpretation:** Red = high modelled depth (≥ 3 m), Amber = lower modelled depth (< 3 m), Green = no flooding mapped in the 100-year modelled scenario *(never guaranteed safety)*.
 - **Git-Ignored Local Files:** `.env`, `data/historical/raw/`, `work/`, and compiled `.apk` binaries are excluded from version control.
 
 ---
